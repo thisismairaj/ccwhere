@@ -104,3 +104,51 @@ export function peekTranscript(cwd: string, sessionId: string): TranscriptSummar
 
   return result
 }
+
+export function transcriptMtimeMs(cwd: string, sessionId: string): number | null {
+  const file = transcriptPath(cwd, sessionId)
+  try {
+    return fs.statSync(file).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+// A readable chunk of the most recent conversation - several messages, not
+// just one - for an LLM to actually summarize meaningfully. Bounded to a
+// fixed character budget (not just a byte-range of the file) so the prompt
+// sent to the API stays small and cheap regardless of transcript size.
+export function extractRecentMessages(cwd: string, sessionId: string, maxChars = 6000): string | null {
+  const file = transcriptPath(cwd, sessionId)
+  if (!fs.existsSync(file)) return null
+
+  const fd = fs.openSync(file, 'r')
+  let lines: string[]
+  try {
+    const size = fs.fstatSync(fd).size
+    const tailSize = Math.min(size, 1_048_576) // 1MB is plenty of recent lines to pick from
+    const buf = Buffer.alloc(tailSize)
+    fs.readSync(fd, buf, 0, tailSize, size - tailSize)
+    lines = buf.toString('utf8').split('\n')
+  } finally {
+    fs.closeSync(fd)
+  }
+
+  const turns: string[] = []
+  let charCount = 0
+  for (let i = lines.length - 1; i >= 0 && charCount < maxChars; i--) {
+    if (!lines[i].trim()) continue
+    let parsed: { role: 'user' | 'assistant'; text: string } | null
+    try {
+      parsed = extractText(JSON.parse(lines[i]))
+    } catch {
+      continue
+    }
+    if (!parsed) continue
+    const entry = `${parsed.role}: ${parsed.text.slice(0, 1000)}`
+    turns.unshift(entry)
+    charCount += entry.length
+  }
+
+  return turns.length ? turns.join('\n\n') : null
+}

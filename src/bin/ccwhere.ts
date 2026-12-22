@@ -1,50 +1,38 @@
 #!/usr/bin/env node
-import { listLiveSessions, type SessionInfo } from '../lib/sessions.js'
+import { listLiveSessions } from '../lib/sessions.js'
 import { peekTranscript } from '../lib/transcript.js'
-import { hotBrainSummary, readHotBrain } from '../lib/brain.js'
+import { summarizeSession } from '../lib/summarize.js'
 import { renderTable, timeAgo, type Row } from '../lib/format.js'
+import { getSessionRows } from '../lib/data.js'
+import { launchInteractive } from '../lib/tui.js'
 
 function fail(msg: string): never {
   process.stderr.write(`${msg}\n`)
   process.exit(1)
 }
 
-// The one-line "what it's doing" for a session. hot.md is written per
-// PROJECT, not per session - if two live sessions share a directory, it
-// can't tell them apart, and using it for both would show identical,
-// misleading text for genuinely different sessions. So: hot.md only when
-// this session is the sole live one in its directory (then it's accurate
-// and more curated than a raw transcript guess); transcript peeking
-// (always session-specific) whenever a directory has more than one.
-function describeSession(s: SessionInfo, sessionsInSameCwd: number): string {
-  if (sessionsInSameCwd === 1) {
-    const brainLine = hotBrainSummary(s.cwd)
-    if (brainLine) return brainLine
-  }
-
-  const t = peekTranscript(s.cwd, s.sessionId)
-  if (t.lastMessage) return t.lastMessage
-  if (t.firstUserMessage) return `(started) ${t.firstUserMessage}`
-  return '(no messages found)'
-}
-
-function cmdList(): void {
-  const sessions = listLiveSessions().filter((s) => s.alive)
-
-  const cwdCounts = new Map<string, number>()
-  for (const s of sessions) cwdCounts.set(s.cwd, (cwdCounts.get(s.cwd) ?? 0) + 1)
-
-  const rows: Row[] = sessions.map((s) => ({
-    name: s.name,
-    cwd: s.cwd,
-    status: s.status,
-    lastActive: timeAgo(s.updatedAt ?? s.startedAt),
-    doing: describeSession(s, cwdCounts.get(s.cwd) ?? 1),
+async function cmdList(): Promise<void> {
+  const rows: Row[] = (await getSessionRows()).map((r) => ({
+    name: r.session.name,
+    cwd: r.session.cwd,
+    status: r.session.status,
+    lastActive: timeAgo(r.session.updatedAt ?? r.session.startedAt),
+    doing: r.doing,
   }))
   process.stdout.write(renderTable(rows) + '\n')
 }
 
-function cmdShow(name: string): void {
+async function cmdInteractive(): Promise<void> {
+  const resumeCmd = await launchInteractive()
+  if (resumeCmd) {
+    // Printed *after* the TUI tears down and hands the terminal back - a
+    // clean line the user can copy, or that a wrapping shell function could
+    // pipe straight into `eval`.
+    console.log(resumeCmd)
+  }
+}
+
+async function cmdShow(name: string): Promise<void> {
   const sessions = listLiveSessions()
   const s = sessions.find((x) => x.name === name)
   if (!s) fail(`No session named "${name}". Run "ccwhere" with no arguments to list them.`)
@@ -57,12 +45,8 @@ function cmdShow(name: string): void {
   console.log(`  started:    ${new Date(s!.startedAt).toLocaleString()}`)
   if (s!.updatedAt) console.log(`  updated:    ${new Date(s!.updatedAt).toLocaleString()}`)
 
-  const brain = readHotBrain(s!.cwd)
-  if (brain) {
-    console.log('\n--- hot.md (this project\'s wrap-it-up context bridge) ---\n')
-    console.log(brain.trim())
-    return
-  }
+  const summary = await summarizeSession(s!.cwd, s!.sessionId)
+  if (summary) console.log(`\n  summary:    ${summary}`)
 
   const t = peekTranscript(s!.cwd, s!.sessionId)
   console.log('\n--- transcript ---\n')
@@ -83,18 +67,25 @@ function cmdHelp(): void {
   console.log(`ccwhere - see what every one of your Claude Code sessions is actually doing
 
 Usage:
-  ccwhere                 List all running sessions, with a one-line summary of each
+  ccwhere                 Interactive session browser (click or arrow keys) in a real
+                           terminal; falls back to a plain table when piped/redirected
+  ccwhere --list           Force the plain table even in a real terminal (for scripting)
   ccwhere show <name>     Full detail on one session (directory, status, context)
   ccwhere resume <name>   Print the real "claude --resume <sessionId>" command for a session
   ccwhere --help          Show this help
 `)
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const [, , cmd, arg] = process.argv
 
   switch (cmd) {
     case undefined:
+      // Interactive by default in a real terminal; a piped/redirected
+      // stdout (not a TTY) can't render a mouse-driven UI, so fall back to
+      // the plain table - keeps `ccwhere | grep ...` etc. working.
+      return process.stdout.isTTY ? cmdInteractive() : cmdList()
+    case '--list':
       return cmdList()
     case 'show':
       if (!arg) fail('Usage: ccwhere show <session-name>')
@@ -111,4 +102,7 @@ function main(): void {
   }
 }
 
-main()
+main().catch((err) => {
+  process.stderr.write(`${err?.stack || err}\n`)
+  process.exit(1)
+})

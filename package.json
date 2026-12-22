@@ -32,8 +32,14 @@
     "type": "git",
     "url": "git+https://github.com/thisismairaj/ccwhere.git"
   },
+  "dependencies": {
+    "cross-spawn": "^7.0.6",
+    "neo-blessed": "^0.2.0"
+  },
   "devDependencies": {
-    "typescript": "^5.0.0",
-    "@types/node": "^20.0.0"
+    "@types/blessed": "^0.1.25",
+    "@types/cross-spawn": "^6.0.6",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
   }
 }
